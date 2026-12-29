@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}<h1>Hello, {{me.name}}</h1><p>Student ID {{me.student_id}}</p>
+<div class="grid">
+<div class="card">Room<b>{{ booking.room_no ~ ' (' ~ booking.status ~ ')' if booking else 'Not booked' }}</b></div>
+<div class="card">Free washers<b>{{stats.free}}</b></div>
+<div class="card">Mess queue<b>{{stats.mess}} waiting</b>{{ 'Low' if stats.mess<=10 else 'Moderate' if stats.mess<=25 else 'High' if stats.mess<=40 else 'Very high' }} crowd</div>
+<div class="card">Open complaints<b>{{stats.pending}}</b></div>
+{% for r in resources %}<div class="card">{{r.name}}<b>{{r.status}}</b><small>Updated {{r.updated_at.strftime('%d %b, %H:%M')}}</small></div>{% endfor %}</div>
+<h2>Today’s mess</h2>{% for m in meals %}<div class="card row"><span>{{m.meal_type}}: {{m.menu}}</span><span>{{m.status}}</span></div>{% else %}<p>No menu for today yet.</p>{% endfor %}
+<h2>Notices</h2>{% for n in notices %}<div class="card"><strong>{{n.title}}</strong><p>{{n.body}}</p><small>{{n.notice_date}}</small></div>{% endfor %}{% endblock %}

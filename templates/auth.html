@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+{% if mode=='home' %}<h1>Know when your washer is free.</h1><p>Join the laundry queue from your room, check the mess and see hostel notices.</p>
+<p><a class="btn" href="/register">Create student account</a></p>
+{% else %}<h1>{{ 'Create account' if mode=='register' else role|title ~ ' login' }}</h1>
+<form method="post" class="card narrow"><input type="hidden" name="csrf" value="{{session.csrf}}">
+{% if mode=='register' %}<label>Name<input name="name" required></label><label>Phone<input name="phone" pattern="\d{10,15}" required></label>
+<label>Department<input name="department" required></label><label>Semester<input name="semester" type="number" min="1" max="8" required></label>{% endif %}
+<label>Email<input name="email" type="email" required></label><label>Password<input name="password" type="password" minlength="8" required></label>
+<button>{{ 'Register' if mode=='register' else 'Log in' }}</button></form>{% endif %}{% endblock %}

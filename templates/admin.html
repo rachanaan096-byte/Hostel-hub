@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}<h1>Laundry control</h1>
+<div class="grid">{% for m in machines %}<div class="card">{{m.name}}<b>{{m.status}}</b>{{m.waiting}} waiting
+<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="id" value="{{m.machine_id}}">
+{% if m.status=='In Use' %}<button name="action" value="next">Complete and start next</button>
+{% else %}{% if m.status=='Available' and m.waiting %}<button name="action" value="next">Start next wash</button>{% endif %}
+<button name="action" value="toggle">{{ 'Mark available' if m.status=='Maintenance' else 'Mark maintenance' }}</button>{% endif %}</form></div>{% endfor %}</div>
+<h2>Add machine</h2><form method="post" class="card narrow"><input type="hidden" name="csrf" value="{{session.csrf}}">
+<label>Name<input name="name" maxlength="30" required></label><label>Block<select name="hostel">{% for h in hostels %}<option value="{{h.hostel_id}}">{{h.block}}</option>{% endfor %}</select></label>
+<label>Minutes<input name="duration" type="number" min="1" value="45" required></label><button name="action" value="add">Add machine</button></form>
+<h2>Queue history</h2><div class="scroll"><table><tr><th>Student<th>Machine<th>Joined<th>Status</tr>
+{% for q in history %}<tr><td>{{q.student}}<td>{{q.machine}}<td>{{q.join_time}}<td>{{q.status}}</tr>{% endfor %}</table></div>{% endblock %}

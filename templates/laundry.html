@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}<h1>Laundry</h1>
+{% if mine %}<div class="card turn">{% if mine.status=='Serving' %}<b>It’s your turn on {{mine.machine}}</b>
+{% else %}<b>Number {{mine.position}} for {{mine.machine}}</b>About {{ (mine.position-1)*mine.duration_min + mine.remaining }} minutes to wait
+<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="id" value="{{mine.queue_id}}"><button name="action" value="leave">Leave queue</button></form>{% endif %}</div>{% endif %}
+<p><a href="{{ '/laundry' if only else '/laundry?free=1' }}">{{ 'Show all machines' if only else 'Show available only' }}</a></p>
+<div class="grid">{% for m in machines %}<div class="card">{{m.name}}, {{m.block}}<b>{{m.status}}</b>{{m.waiting}} waiting, {{m.duration_min}} min wash
+{% if not mine and m.status!='Maintenance' %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="id" value="{{m.machine_id}}"><button name="action" value="join">Join queue</button></form>{% endif %}</div>{% endfor %}</div>
+<script>setTimeout(()=>location.reload(),20000)</script>{% endblock %}
