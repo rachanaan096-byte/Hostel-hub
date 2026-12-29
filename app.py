@@ -1,7 +1,7 @@
-import os, secrets
+import os, re, secrets, sqlite3
 import click
 from functools import wraps
-import mysql.connector
+from datetime import datetime
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -10,24 +10,108 @@ load_dotenv()
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 
-def query(sql, args=(), one=False, proc=False):
-    """Run one parameterized statement or stored procedure (autocommit)."""
-    db = mysql.connector.connect(host=os.getenv("DB_HOST", "localhost"), user=os.getenv("DB_USER", "root"),
-        password=os.getenv("DB_PASSWORD", ""), database=os.getenv("DB_NAME", "hostelhub"),
-        port=int(os.getenv("DB_PORT", "3306")), autocommit=True,
-        charset="utf8mb4", collation="utf8mb4_general_ci")
+BASE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.getenv("SQLITE_PATH") or os.path.join(BASE, "hostelhub.db")
+NOW = "datetime('now','localtime')"
+
+def to_sqlite(sql):
+    """Translate the MariaDB syntax used in this project."""
+    for old, new in (
+        ("INT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT"),
+        (" ON UPDATE NOW()", ""), ("DEFAULT NOW()", f"DEFAULT ({NOW})"),
+        ("PERSISTENT", "STORED"), ("CURDATE()", "date('now','localtime')"),
+        ("TIMESTAMPDIFF(MINUTE,z.started_at,NOW())",
+         "CAST((julianday('now','localtime')-julianday(z.started_at))*1440 AS INTEGER)"),
+        ("GREATEST(", "MAX("), ("NOW()", NOW), ("%s", "?")):
+        sql = sql.replace(old, new)
+    sql = re.sub(r"(\w+) ENUM\(([^)]*)\)", r"\1 TEXT CHECK(\1 IN (\2))", sql)
+    sql = re.sub(r"\bINDEX\([^)]*\),\s*", "", sql)  # no inline indexes in SQLite
+    return re.sub(r"\bIF\(", "iif(", sql)
+
+# SQLite versions of the two triggers in database.sql
+TRIGGERS = """
+CREATE TRIGGER trg_session_start AFTER INSERT ON laundry_session BEGIN
+ UPDATE machine SET status='In Use' WHERE machine_id=NEW.machine_id;
+ UPDATE laundry_queue SET status='Serving' WHERE queue_id=NEW.queue_id;
+END;
+CREATE TRIGGER trg_session_end AFTER UPDATE ON laundry_session
+WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL BEGIN
+ UPDATE machine SET status='Available' WHERE machine_id=NEW.machine_id;
+ UPDATE laundry_queue SET status='Done' WHERE queue_id=NEW.queue_id;
+END;
+CREATE TRIGGER trg_resource_updated AFTER UPDATE OF status ON resource BEGIN
+ UPDATE resource SET updated_at=datetime('now','localtime') WHERE resource_id=NEW.resource_id;
+END;
+"""
+
+def connect(path=DB_PATH):
+    db = sqlite3.connect(path, timeout=10, isolation_level=None)  # autocommit
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+def init_db():
+    """Build the database from database.sql if the file does not exist yet."""
+    if os.path.exists(DB_PATH):
+        return
+    with open(os.path.join(BASE, "database.sql"), encoding="utf-8") as f:
+        script = f.read()
+    schema, rest = script.split("DELIMITER //")
+    data = rest.split("DELIMITER ;")[1]
+    schema = schema[schema.index("CREATE TABLE"):]
+    tmp = f"{DB_PATH}.{os.getpid()}.tmp"
+    db = connect(tmp)
     try:
-        cur = db.cursor(dictionary=True)
+        db.executescript(to_sqlite(schema) + TRIGGERS + to_sqlite(data))
+        db.execute("INSERT INTO admin(email,password_hash) VALUES(?,?)",
+                   ("admin@demo.com", generate_password_hash(os.getenv("ADMIN_PASSWORD", "admin1234"))))
+    finally:
+        db.close()
+    os.replace(tmp, DB_PATH)  # only a complete database gets the real name
+
+def run_procedure(db, name, args):
+    """SQLite has no stored procedures, so the two from database.sql live here."""
+    db.execute("BEGIN IMMEDIATE")  # one writer at a time
+    try:
+        machine_id = args[-1]
+        row = db.execute("SELECT status FROM machine WHERE machine_id=?", (machine_id,)).fetchone()
+        status = row["status"] if row else None
+        if name == "sp_join_queue":
+            if status is None or status == "Maintenance":
+                raise sqlite3.OperationalError("This machine cannot be joined right now")
+            db.execute("INSERT INTO laundry_queue(student_id,machine_id) VALUES(?,?)", args)
+        elif name == "sp_next_wash":
+            db.execute(to_sqlite("UPDATE laundry_session SET ended_at=NOW() "
+                                 "WHERE machine_id=%s AND ended_at IS NULL"), (machine_id,))
+            if status and status != "Maintenance":
+                nxt = db.execute("SELECT queue_id FROM laundry_queue WHERE machine_id=? AND status='Waiting' "
+                                 "ORDER BY join_time,queue_id LIMIT 1", (machine_id,)).fetchone()
+                if nxt:
+                    db.execute("INSERT INTO laundry_session(queue_id,machine_id) VALUES(?,?)",
+                               (nxt["queue_id"], machine_id))
+        db.execute("COMMIT")
+    except Exception:
+        db.execute("ROLLBACK")
+        raise
+
+def query(sql, args=(), one=False, proc=False):
+    """Run one parameterized statement or procedure (autocommit)."""
+    db = connect()
+    try:
         if proc:
-            cur.callproc(sql, args)
-            return None
-        cur.execute(sql, args)
-        if cur.with_rows:
-            rows = cur.fetchall()
+            return run_procedure(db, sql, args)
+        cur = db.execute(to_sqlite(sql), args)
+        if cur.description:
+            rows = [dict(r) for r in cur.fetchall()]
+            for r in rows:  # the dashboard template formats this as a date
+                if "updated_at" in r:
+                    r["updated_at"] = datetime.fromisoformat(r["updated_at"])
             return (rows[0] if rows else None) if one else rows
         return cur.rowcount
     finally:
         db.close()
+
+init_db()
 
 @app.before_request
 def csrf():
@@ -51,8 +135,8 @@ def run(success, sql, args=(), proc=False):
     try:
         changed = query(sql, args, proc=proc)
         flash("Nothing was changed." if changed == 0 else success)
-    except mysql.connector.Error as e:
-        flash("You are already in a queue, or that name already exists." if e.errno == 1062 else e.msg)
+    except sqlite3.Error as e:
+        flash("You are already in a queue, or that name already exists." if "UNIQUE" in str(e) else str(e))
 
 @app.route("/")
 def landing():
@@ -72,8 +156,8 @@ def register():
                        generate_password_hash(f["password"])))
                 flash("Registered. You can log in now.")
                 return redirect(url_for("login", role="student"))
-            except mysql.connector.Error as e:
-                flash("That email is already registered." if e.errno == 1062 else "Check your details and try again.")
+            except sqlite3.Error as e:
+                flash("That email is already registered." if "UNIQUE" in str(e) else "Check your details and try again.")
     return render_template("auth.html", mode="register")
 
 @app.route("/login/<any(student,admin):role>", methods=["GET", "POST"])
